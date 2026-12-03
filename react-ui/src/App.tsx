@@ -61,6 +61,181 @@ const PRESET_TENANTS = [
   { label: "Tenant 2 (key_beirut_222)", apiKey: "key_beirut_222" },
 ];
 
+const IS_GITHUB_PAGES =
+  typeof window !== "undefined" &&
+  window.location.hostname.endsWith("github.io");
+
+const DEMO_DATASETS: Record<
+  string,
+  {
+    tenant: TenantInfo;
+    orders: OrderRow[];
+    monthly_summary: MonthlySummaryRow[];
+    baseUsedTokens: number;
+  }
+> = {
+  key_cedar_111: {
+    tenant: {
+      id: 1,
+      company_name: "Cedar Logistics LB",
+      plan_tier: "pro",
+      monthly_token_limit: 500000,
+    },
+    orders: [
+      {
+        id: 3,
+        tenant_id: 1,
+        customer_name: "Maya Khoury",
+        month_label: "2026-11",
+        amount_usd: "230.00",
+        status: "paid",
+        created_at: "2026-12-01 12:59:32",
+      },
+      {
+        id: 2,
+        tenant_id: 1,
+        customer_name: "Karim Mansour",
+        month_label: "2026-10",
+        amount_usd: "89.00",
+        status: "overdue",
+        created_at: "2026-12-01 12:59:32",
+      },
+      {
+        id: 1,
+        tenant_id: 1,
+        customer_name: "Nour Haddad",
+        month_label: "2026-10",
+        amount_usd: "145.50",
+        status: "paid",
+        created_at: "2026-12-01 12:59:32",
+      },
+    ],
+    monthly_summary: [
+      {
+        month_label: "2026-10",
+        total_orders: 2,
+        total_amount_usd: 234.5,
+        paid_amount_usd: 145.5,
+        overdue_amount_usd: 89.0,
+        pending_amount_usd: 0,
+      },
+      {
+        month_label: "2026-11",
+        total_orders: 1,
+        total_amount_usd: 230.0,
+        paid_amount_usd: 230.0,
+        overdue_amount_usd: 0,
+        pending_amount_usd: 0,
+      },
+    ],
+    baseUsedTokens: 12450,
+  },
+  key_beirut_222: {
+    tenant: {
+      id: 2,
+      company_name: "Beirut Retail Group",
+      plan_tier: "free",
+      monthly_token_limit: 20000,
+    },
+    orders: [
+      {
+        id: 4,
+        tenant_id: 2,
+        customer_name: "Tarek Saleh",
+        month_label: "2026-11",
+        amount_usd: "310.00",
+        status: "overdue",
+        created_at: "2026-12-01 12:59:32",
+      },
+    ],
+    monthly_summary: [
+      {
+        month_label: "2026-11",
+        total_orders: 1,
+        total_amount_usd: 310.0,
+        paid_amount_usd: 0,
+        overdue_amount_usd: 310.0,
+        pending_amount_usd: 0,
+      },
+    ],
+    baseUsedTokens: 3120,
+  },
+};
+
+function getDemoOrdersResponse(
+  activeKey: string,
+  activeStatus: string
+): OrdersApiResponse {
+  const dataset = DEMO_DATASETS[activeKey];
+  if (!dataset) {
+    throw new Error("Invalid API key");
+  }
+  const filteredOrders =
+    activeStatus === "all"
+      ? dataset.orders
+      : dataset.orders.filter((o) => o.status === activeStatus);
+
+  return {
+    tenant: dataset.tenant,
+    order_count: filteredOrders.length,
+    orders: filteredOrders,
+    monthly_summary: dataset.monthly_summary,
+  };
+}
+
+function getDemoCopilotResponse(activeKey: string, promptText: string): {
+  reply: string;
+  usage: CopilotUsage;
+} {
+  const dataset = DEMO_DATASETS[activeKey];
+  if (!dataset) {
+    throw new Error("Invalid API key");
+  }
+
+  const overdueOrders = dataset.orders.filter((o) => o.status === "overdue");
+  const overdueTotal = overdueOrders.reduce(
+    (sum, o) => sum + Number(o.amount_usd || 0),
+    0
+  );
+  const overdueDetails =
+    overdueOrders.length > 0
+      ? overdueOrders
+          .map(
+            (o) =>
+              `Order #${o.id} (${o.customer_name}, $${Number(
+                o.amount_usd
+              ).toFixed(2)}, ${o.month_label})`
+          )
+          .join(", ")
+      : "none";
+
+  const tokensIn = 180;
+  const tokensOut = 64;
+  const totalThisCall = tokensIn + tokensOut;
+  const monthUsed = dataset.baseUsedTokens + totalThisCall;
+
+  return {
+    reply: `[Static Demo Mode — ${dataset.tenant.company_name}] Overdue balance is $${overdueTotal.toFixed(
+      2
+    )} across ${overdueOrders.length} order(s): ${overdueDetails}. Question evaluated: "${promptText}"`,
+    usage: {
+      model: "openai/gpt-oss-120b (demo)",
+      tool_called: "get_tenant_orders_summary",
+      tokens_in: tokensIn,
+      tokens_out: tokensOut,
+      total_tokens_this_call: totalThisCall,
+      latency_ms: 142,
+      estimated_cost_usd: 0.00014,
+      month_used_tokens: monthUsed,
+      monthly_token_limit: dataset.tenant.monthly_token_limit,
+      remaining_tokens: Math.max(
+        0,
+        dataset.tenant.monthly_token_limit - monthUsed
+      ),
+    },
+  };
+}
+
 export default function App() {
   const [apiKey, setApiKey] = useState<string>("key_cedar_111");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -70,6 +245,9 @@ export default function App() {
   const [monthlySummary, setMonthlySummary] = useState<MonthlySummaryRow[]>([]);
   const [loadingOrders, setLoadingOrders] = useState<boolean>(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [usingDemoFallback, setUsingDemoFallback] = useState<boolean>(
+    IS_GITHUB_PAGES
+  );
 
   const [prompt, setPrompt] = useState<string>(
     "What is our overdue balance and which orders are overdue?"
@@ -79,10 +257,30 @@ export default function App() {
   const [askingCopilot, setAskingCopilot] = useState<boolean>(false);
   const [copilotError, setCopilotError] = useState<string | null>(null);
 
+  function applyOrdersPayload(typed: OrdersApiResponse) {
+    setTenant(typed.tenant);
+    setOrders(typed.orders || []);
+    setMonthlySummary(
+      (typed.monthly_summary || []).map((row) => ({
+        ...row,
+        total_amount_usd: Number(row.total_amount_usd),
+        paid_amount_usd: Number(row.paid_amount_usd),
+        overdue_amount_usd: Number(row.overdue_amount_usd),
+        pending_amount_usd: Number(row.pending_amount_usd),
+      }))
+    );
+  }
+
   async function fetchOrdersData(activeKey: string, activeStatus: string) {
     setLoadingOrders(true);
     setOrdersError(null);
     try {
+      if (IS_GITHUB_PAGES) {
+        setUsingDemoFallback(true);
+        applyOrdersPayload(getDemoOrdersResponse(activeKey, activeStatus));
+        return;
+      }
+
       const query =
         activeStatus !== "all"
           ? `?status=${encodeURIComponent(activeStatus)}`
@@ -92,22 +290,22 @@ export default function App() {
           "X-API-Key": activeKey,
         },
       });
-      const data = await res.json();
+      const text = await res.text();
+      let data: OrdersApiResponse & { error?: string };
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // Fallback to demo data if static host returns HTML instead of PHP JSON
+        setUsingDemoFallback(true);
+        applyOrdersPayload(getDemoOrdersResponse(activeKey, activeStatus));
+        return;
+      }
+
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      const typed = data as OrdersApiResponse;
-      setTenant(typed.tenant);
-      setOrders(typed.orders || []);
-      setMonthlySummary(
-        (typed.monthly_summary || []).map((row) => ({
-          ...row,
-          total_amount_usd: Number(row.total_amount_usd),
-          paid_amount_usd: Number(row.paid_amount_usd),
-          overdue_amount_usd: Number(row.overdue_amount_usd),
-          pending_amount_usd: Number(row.pending_amount_usd),
-        }))
-      );
+      setUsingDemoFallback(false);
+      applyOrdersPayload(data);
     } catch (err) {
       setOrdersError(
         err instanceof Error ? err.message : "Failed to load tenant orders"
@@ -128,6 +326,13 @@ export default function App() {
     setAskingCopilot(true);
     setCopilotError(null);
     try {
+      if (usingDemoFallback || IS_GITHUB_PAGES) {
+        const demoRes = getDemoCopilotResponse(apiKey, prompt.trim());
+        setCopilotReply(demoRes.reply);
+        setCopilotUsage(demoRes.usage);
+        return;
+      }
+
       const res = await fetch("/api/copilot.php", {
         method: "POST",
         headers: {
@@ -136,7 +341,17 @@ export default function App() {
         },
         body: JSON.stringify({ prompt: prompt.trim() }),
       });
-      const data = await res.json();
+      const text = await res.text();
+      let data: { reply?: string; usage?: CopilotUsage; error?: string };
+      try {
+        data = JSON.parse(text);
+      } catch {
+        const demoRes = getDemoCopilotResponse(apiKey, prompt.trim());
+        setCopilotReply(demoRes.reply);
+        setCopilotUsage(demoRes.usage);
+        return;
+      }
+
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
@@ -191,7 +406,14 @@ export default function App() {
           </p>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 8,
+            alignItems: "center",
+          }}
+        >
           {PRESET_TENANTS.map((preset) => (
             <button
               key={preset.apiKey}
@@ -226,6 +448,24 @@ export default function App() {
           />
         </div>
       </header>
+
+      {usingDemoFallback && (
+        <div
+          style={{
+            marginBottom: 16,
+            padding: "10px 14px",
+            borderRadius: 8,
+            background: "#eff6ff",
+            border: "1px solid #bfdbfe",
+            color: "#1e40af",
+            fontSize: 13,
+          }}
+        >
+          Running interactive static demo data on GitHub Pages. Switch between{" "}
+          <code>key_cedar_111</code> and <code>key_beirut_222</code> to test
+          tenant isolation, or run the local PHP + MySQL stack for live API calls.
+        </div>
+      )}
 
       {tenant && (
         <div
@@ -281,7 +521,10 @@ export default function App() {
         <KpiCard label="Visible Orders" value={String(orders.length)} />
         <KpiCard label="Total Value" value={`$${totalRevenue.toFixed(2)}`} />
         <KpiCard label="Paid Revenue" value={`$${paidRevenue.toFixed(2)}`} />
-        <KpiCard label="Overdue Balance" value={`$${overdueRevenue.toFixed(2)}`} />
+        <KpiCard
+          label="Overdue Balance"
+          value={`$${overdueRevenue.toFixed(2)}`}
+        />
       </section>
 
       {/* Revenue Chart */}
