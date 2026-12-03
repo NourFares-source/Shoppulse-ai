@@ -1,0 +1,3 @@
+@echo off
+echo Starting PHP server at http://127.0.0.1:8000 (serving php-api)...
+php -S 127.0.0.1:8000 -t php-api
